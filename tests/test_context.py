@@ -778,3 +778,74 @@ def test_propagate_opt_prefixes():
     ctx = click.Context(click.Command("test2"), parent=parent)
 
     assert ctx._opt_prefixes == {"-", "--", "!"}
+
+
+def test_parameter_source_invoke_and_forward(runner):
+    cli = click.Group()
+
+    @cli.command()
+    @click.option("--count", default=1, envvar="TEST_COUNT")
+    @click.option("--extra", default="x")
+    @click.pass_context
+    def target(ctx, count, extra):
+        return {
+            "count": count,
+            "count_source": ctx.get_parameter_source("count"),
+            "extra_source": ctx.get_parameter_source("extra"),
+        }
+
+    @cli.command()
+    @click.option("--count", default=1, envvar="TEST_COUNT")
+    @click.pass_context
+    def caller(ctx, count):
+        return {
+            "forwarded": ctx.forward(target),
+            "forwarded_override": ctx.forward(target, count=99),
+            "invoked_default": ctx.invoke(target),
+            "invoked_explicit": ctx.invoke(target, count=42),
+        }
+
+    rv_default = runner.invoke(cli, ["caller"], standalone_mode=False).return_value
+    assert rv_default["forwarded"] == {
+        "count": 1,
+        "count_source": ParameterSource.DEFAULT,
+        "extra_source": ParameterSource.DEFAULT,
+    }
+    assert rv_default["forwarded_override"] == {
+        "count": 99,
+        "count_source": ParameterSource.COMMANDLINE,
+        "extra_source": ParameterSource.DEFAULT,
+    }
+    assert rv_default["invoked_default"] == {
+        "count": 1,
+        "count_source": ParameterSource.DEFAULT,
+        "extra_source": ParameterSource.DEFAULT,
+    }
+    assert rv_default["invoked_explicit"] == {
+        "count": 42,
+        "count_source": ParameterSource.COMMANDLINE,
+        "extra_source": ParameterSource.DEFAULT,
+    }
+
+    rv_cli = runner.invoke(
+        cli, ["caller", "--count", "5"], standalone_mode=False
+    ).return_value
+    assert rv_cli["forwarded"]["count"] == 5
+    assert rv_cli["forwarded"]["count_source"] == ParameterSource.COMMANDLINE
+    assert rv_cli["invoked_default"]["count_source"] == ParameterSource.DEFAULT
+
+    rv_env = runner.invoke(
+        cli, ["caller"], env={"TEST_COUNT": "7"}, standalone_mode=False
+    ).return_value
+    assert rv_env["forwarded"]["count"] == 7
+    assert rv_env["forwarded"]["count_source"] == ParameterSource.ENVIRONMENT
+
+    rv_map = runner.invoke(
+        cli,
+        ["caller"],
+        default_map={"caller": {"count": 3, "target": {"extra": "mapped"}}},
+        standalone_mode=False,
+    ).return_value
+    assert rv_map["forwarded"]["count_source"] == ParameterSource.DEFAULT_MAP
+    assert rv_map["forwarded"]["extra_source"] == ParameterSource.DEFAULT_MAP
+    assert rv_map["invoked_default"]["extra_source"] == ParameterSource.DEFAULT_MAP

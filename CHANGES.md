@@ -36,6 +36,11 @@ Unreleased
 
 - Allow `flit_core` 4 as build backend. {pr}`3936`
 
+- `Context.invoke()` and `Context.forward()` record `ParameterSource` on the
+  invoked command's context for defaulted, forwarded, and explicitly supplied
+  parameters so `Context.get_parameter_source()` does not return `None`.
+  {issue}`2753`
+
 - Remove deprecated classes and functions: {pr}`3929`
 
   - `BaseCommand`, deprecated in 8.2, is removed. Use {class}`Command`

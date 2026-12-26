@@ -368,6 +368,7 @@ class Context:
     _depth: int
     _parameter_source: dict[str, ParameterSource]
     _param_default_explicit: dict[str, bool]
+    _forwarded_parameter_sources: dict[str, ParameterSource] | None
     _exit_stack: ExitStack
 
     def __init__(
@@ -533,6 +534,7 @@ class Context:
         self._close_callbacks = []
         self._depth = 0
         self._parameter_source = {}
+        self._forwarded_parameter_sources = None
         # Tracks whether the option that currently owns each parameter slot in
         # :attr:`params` had its ``default`` set explicitly by the user. Used to
         # tie-break feature-switch groups where multiple options share a parameter name
@@ -882,6 +884,10 @@ class Context:
             (options and click arguments) must be keyword arguments and Click
             will fill in defaults.
 
+        .. versionchanged:: 9.0
+            Records :class:`ParameterSource` on the invoked command's context
+            for defaulted, forwarded, and explicitly supplied arguments.
+
         .. versionchanged:: 8.0
             All ``kwargs`` are tracked in :attr:`params` so they will be
             passed if :meth:`forward` is called at multiple levels.
@@ -900,9 +906,15 @@ class Context:
                 callback = t.cast("t.Callable[..., V]", other_cmd.callback)
 
             ctx = self._make_sub_context(other_cmd)
+            forwarded_sources = self._forwarded_parameter_sources
+            self._forwarded_parameter_sources = None
 
             for param in other_cmd.params:
-                if param.name not in kwargs and param.expose_value:
+                if (
+                    param.name is not None
+                    and param.name not in kwargs
+                    and param.expose_value
+                ):
                     default_value = param.get_default(ctx)
                     # We explicitly hide the :attr:`UNSET` value to the user, as we
                     # choose to make it an implementation detail. And because ``invoke``
@@ -911,10 +923,26 @@ class Context:
                     if default_value is UNSET:
                         default_value = None
                     kwargs[param.name] = param.type_cast_value(ctx, default_value)
+                    default_source = (
+                        ParameterSource.DEFAULT_MAP
+                        if (
+                            ctx.lookup_default(param.name, call=False) is not None
+                            or ctx._default_map_has(param.name)
+                        )
+                        else ParameterSource.DEFAULT
+                    )
+                    ctx.set_parameter_source(param.name, default_source)
 
             # Track all kwargs as params, so that forward() will pass
             # them on in subsequent calls.
             ctx.params.update(kwargs)
+
+            for name in kwargs:
+                if ctx.get_parameter_source(name) is None:
+                    if forwarded_sources is not None and name in forwarded_sources:
+                        ctx.set_parameter_source(name, forwarded_sources[name])
+                    else:
+                        ctx.set_parameter_source(name, ParameterSource.COMMANDLINE)
         else:
             ctx = self
 
@@ -926,6 +954,10 @@ class Context:
         arguments from the current context if the other command expects
         it.  This cannot invoke callbacks directly, only other commands.
 
+        .. versionchanged:: 9.0
+            Preserves :class:`ParameterSource` from the current context for
+            forwarded parameters.
+
         .. versionchanged:: 8.0
             All ``kwargs`` are tracked in :attr:`params` so they will be
             passed if ``forward`` is called at multiple levels.
@@ -934,11 +966,20 @@ class Context:
         if not isinstance(cmd, Command):
             raise TypeError("Callback is not a command.")
 
+        forwarded_sources: dict[str, ParameterSource] = {}
+
         for param in self.params:
             if param not in kwargs:
                 kwargs[param] = self.params[param]
+                if (source := self.get_parameter_source(param)) is not None:
+                    forwarded_sources[param] = source
 
-        return self.invoke(cmd, *args, **kwargs)
+        prev_forwarded = self._forwarded_parameter_sources
+        self._forwarded_parameter_sources = forwarded_sources
+        try:
+            return self.invoke(cmd, *args, **kwargs)
+        finally:
+            self._forwarded_parameter_sources = prev_forwarded
 
     def set_parameter_source(self, name: str, source: ParameterSource) -> None:
         """Set the source of a parameter. This indicates the location
